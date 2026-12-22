@@ -37,6 +37,10 @@ Download the latest `jfrtofp-server-all.jar` release and simply pass the JFR fil
 
 This will start a server at `localhost:4243`, `localhost:4243/` redirects to the Firefox Profiler instance.
 
+The server binds to `127.0.0.1` only. Use `--host <address>` (or `-Djfrtofp.server.host=<address>`) to bind
+another address, e.g. `--host 0.0.0.0` for all interfaces; there is no authentication, so only do this on
+trusted networks. Cross-origin requests are only accepted from the server's own origin.
+
 ## Run from Source
 Requires NodeJS (see Firefox Profiler build instructions) to be installed.
 

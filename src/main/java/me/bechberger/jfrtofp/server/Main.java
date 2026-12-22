@@ -23,11 +23,19 @@ public class Main implements Runnable {
     @Option(names = {"-p", "--port"}, description = "Port to run the server on, default is 4243")
     private int port = 0;
 
+    @Option(names = {"--host"}, description = "Address to bind to, default is 127.0.0.1 (loopback only). "
+            + "Use e.g. 0.0.0.0 to expose the server on all interfaces (no authentication!). "
+            + "Also settable via -Djfrtofp.server.host")
+    private String host;
+
     @Option(names = {"-v", "--verbose"}, description = "Verbose output")
     private boolean verbose = false;
 
     @Override
     public void run() {
+        if (host != null) {
+            System.setProperty(Server.HOST_PROPERTY, host);
+        }
         var config = this.config.isBlank() ? ConfigMixin.Companion.parseConfig(new String[]{}) :
                 ConfigMixin.Companion.parseConfig(this.config);
         if (this.port == 0) {

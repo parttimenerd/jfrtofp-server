@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.0.16]
+
+- Security: bind to `127.0.0.1` by default instead of all interfaces; use `--host <addr>` or
+  `-Djfrtofp.server.host=<addr>` to bind elsewhere
+- Security: CORS only allows the server's own origin (and the origin of `firefox.profiler.base.url`)
+  instead of any origin
+- Security: `/files/{name}.json.gz` no longer reads files outside the served (working) directory;
+  absolute paths, separators, `..` and encoded variants give 404 instead of a redirect
+
 ## [0.0.14]
 
 - Update jfrtofp to 0.0.13 (modal-bucket interval estimation fix)

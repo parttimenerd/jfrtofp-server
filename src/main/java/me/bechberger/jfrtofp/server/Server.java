@@ -19,7 +19,10 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -37,6 +40,9 @@ import java.util.stream.Collectors;
 public class Server implements Runnable {
 
     public static final int DEFAULT_PORT = 4243;
+    /** System property to override the bind address, default is {@link #DEFAULT_HOST} */
+    public static final String HOST_PROPERTY = "jfrtofp.server.host";
+    public static final String DEFAULT_HOST = "127.0.0.1";
     private final static long DEFAULT_FILE_CACHE_SIZE = 2_000_000_000;
     private final static Logger LOG = Logger.getLogger("Server");
 
@@ -70,6 +76,8 @@ public class Server implements Runnable {
      * might change if Javalin has problems binding to it
      */
     private int port;
+
+    private final String host;
 
     private final AtomicBoolean serverStarted = new AtomicBoolean(false);
 
@@ -109,6 +117,16 @@ public class Server implements Runnable {
     public Server(int port, long fileCacheSize, Config config,
                   @Nullable Function<ClassLocation, String> fileGetter,
                   @Nullable Consumer<NavigationDestination> navigate, boolean verbose) {
+        this(null, port, fileCacheSize, config, fileGetter, navigate, verbose);
+    }
+
+    /**
+     * host == null: use system property {@value #HOST_PROPERTY}, default {@value #DEFAULT_HOST} (loopback only)
+     */
+    public Server(@Nullable String host, int port, long fileCacheSize, Config config,
+                  @Nullable Function<ClassLocation, String> fileGetter,
+                  @Nullable Consumer<NavigationDestination> navigate, boolean verbose) {
+        this.host = host != null ? host : System.getProperty(HOST_PROPERTY, DEFAULT_HOST);
         long size = fileCacheSize != -1 ? fileCacheSize : DEFAULT_FILE_CACHE_SIZE;
         this.fileCache = new FileCache(null, size, ".json.gz");
         this.config = config;
@@ -152,6 +170,7 @@ public class Server implements Runnable {
         Thread.currentThread().setContextClassLoader(Javalin.class.getClassLoader());
         modfiyConfig(config);
         var app = Javalin.create(config -> {
+            config.jetty.host = host;
             config.jetty.port = port;
             var fpResourceFolder = Path.of("src/main/resources/fp");
             if (Files.exists(fpResourceFolder)) {
@@ -165,14 +184,21 @@ public class Server implements Runnable {
                     staticFiles.location = Location.CLASSPATH;
                 });
             }
-            config.bundledPlugins.enableCors(cors -> cors.addRule(it -> it.anyHost()));
+            // only the server's own origin (and the configured profiler origin, if any) may read responses
+            config.bundledPlugins.enableCors(cors -> cors.addRule(it -> {
+                var origins = allowedOrigins();
+                it.allowHost(origins.get(0), origins.subList(1, origins.size()).toArray(new String[0]));
+            }));
             config.spaRoot.addFile("/", "/fp/index.html");
             config.routes.get("/files/{name}.json.gz", ctx -> {
-                var name = URLDecoder.decode(ctx.pathParam("name"), Charset.defaultCharset());
-                var requestedFile = registeredFiles.getOrDefault(name,
-                        new JSONGZFileInfo(Path.of(name + ".json.gz")));
-                if (Files.notExists(requestedFile.file)) {
-                    ctx.redirect("https://http.cat/404");
+                var name = ctx.pathParam("name");
+                var requestedFile = registeredFiles.get(name);
+                if (requestedFile == null) {
+                    var resolved = resolveInServedDirectory(name + ".json.gz");
+                    requestedFile = resolved == null ? null : new JSONGZFileInfo(resolved);
+                }
+                if (requestedFile == null || Files.notExists(requestedFile.file)) {
+                    ctx.status(404).result("Not found");
                     return;
                 }
                 try {
@@ -190,7 +216,6 @@ public class Server implements Runnable {
                 }
                 ctx.res().setHeader(Header.CONTENT_TYPE, "application/json");
                 ctx.res().setHeader(Header.CONTENT_ENCODING, "gzip");
-                ctx.res().setHeader(Header.ACCESS_CONTROL_ALLOW_ORIGIN, "*");
             });
             if (navigate != null) {
                 config.routes.post("/ide/*", ctx -> {
@@ -228,6 +253,57 @@ public class Server implements Runnable {
             Thread.sleep(Long.MAX_VALUE);
         } catch (InterruptedException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /** origins that may read responses cross-origin */
+    List<String> allowedOrigins() {
+        var origins = new ArrayList<String>();
+        for (var h : new String[]{"localhost", "127.0.0.1", host}) {
+            var o = "http://" + (h.contains(":") ? "[" + h + "]" : h) + ":" + port;
+            if (!origins.contains(o)) {
+                origins.add(o);
+            }
+        }
+        var base = System.getProperty("firefox.profiler.base.url");
+        if (base != null) {
+            try {
+                var u = java.net.URI.create(base);
+                if (u.getScheme() != null && u.getHost() != null) {
+                    var o = u.getScheme() + "://" + u.getHost() + (u.getPort() != -1 ? ":" + u.getPort() : "");
+                    if (!origins.contains(o)) {
+                        origins.add(o);
+                    }
+                }
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        return origins;
+    }
+
+    /**
+     * Resolve a requested file name against the served directory (the working directory).
+     *
+     * @return null if the name is absolute, contains separators, "..", NUL or otherwise escapes the directory
+     */
+    @Nullable
+    static Path resolveInServedDirectory(String name) {
+        if (name.isEmpty() || name.indexOf('\0') != -1 || name.contains("/") || name.contains("\\")
+                || name.contains("..")) {
+            return null;
+        }
+        try {
+            var base = Path.of("").toAbsolutePath().normalize();
+            var resolved = base.resolve(name).normalize();
+            if (!resolved.startsWith(base) || !base.equals(resolved.getParent())) {
+                return null;
+            }
+            if (Files.exists(resolved) && !resolved.toRealPath().startsWith(base.toRealPath())) {
+                return null; // symlink pointing outside
+            }
+            return resolved;
+        } catch (IOException | InvalidPathException e) {
+            return null;
         }
     }
 
@@ -362,8 +438,8 @@ public class Server implements Runnable {
                                                   @Nullable Consumer<NavigationDestination> navigate,
                                                   boolean verbose) {
         if (instance == null) {
-            instance = new Server(port, fileCacheSize, config == null ? new Config() : config, fileGetter, navigate,
-                    verbose);
+            instance = new Server(null, port, fileCacheSize, config == null ? new Config() : config, fileGetter,
+                    navigate, verbose);
             thread = new Thread(instance);
             thread.start();
             while (!instance.serverStarted.get()) ; // should be a really short wait
