@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Bundle jfrtofp 0.0.16 (several JFR files as several processes in one profile, profiler.WallClockSample recognised as execution sample)
+
 ## [0.0.16]
 
 - Security: bind to `127.0.0.1` by default instead of all interfaces; use `--host <addr>` or
